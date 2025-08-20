@@ -30,10 +30,8 @@ export class SubscriptionsController {
       userId: createSubscription.userId,
     };
 
-    await this.prisma.pushSubscription.upsert({
-      where: { endpoint: serializedSub.endpoint },
-      update: subscriptionData,
-      create: subscriptionData,
+    await this.prisma.pushSubscription.create({
+      data: subscriptionData,
     });
 
     return { message: 'Subscription saved!' };
