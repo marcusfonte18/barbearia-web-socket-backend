@@ -21,17 +21,22 @@ export class SubscriptionsController {
     const serializedSub = JSON.parse(
       JSON.stringify(createSubscription.subscription),
     );
-    await this.prisma.pushSubscription.create({
-      data: {
-        endpoint: serializedSub.endpoint,
-        expiration: serializedSub.expirationTime,
-        p256dh: serializedSub.keys.p256dh,
-        auth: serializedSub.keys.auth,
-        userId: createSubscription.userId,
-      },
+
+    const subscriptionData = {
+      endpoint: serializedSub.endpoint,
+      expiration: serializedSub.expirationTime,
+      p256dh: serializedSub.keys.p256dh,
+      auth: serializedSub.keys.auth,
+      userId: createSubscription.userId,
+    };
+
+    await this.prisma.pushSubscription.upsert({
+      where: { endpoint: serializedSub.endpoint },
+      update: subscriptionData,
+      create: subscriptionData,
     });
 
-    return 'Subscriptions API is running!';
+    return { message: 'Subscription saved!' };
   }
 
   @Delete()

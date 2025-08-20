@@ -52,22 +52,27 @@ export class QueueGateway implements OnGatewayConnection, OnGatewayDisconnect {
   async getQueue(barberId: string) {
     if (!barberId) return;
 
-    return await this.prisma.queue.findMany({
-      where: { barberId },
-      orderBy: { position: 'asc' },
-      select: {
-        id: true,
-        position: true,
-        createdAt: true,
-        user: {
-          select: {
-            name: true,
-            id: true,
-            isAdmin: true,
+    try {
+      return await this.prisma.queue.findMany({
+        where: { barberId },
+        orderBy: { position: 'asc' },
+        select: {
+          id: true,
+          position: true,
+          createdAt: true,
+          user: {
+            select: {
+              name: true,
+              id: true,
+              isAdmin: true,
+            },
           },
         },
-      },
-    });
+      });
+    } catch (error) {
+      console.error('Erro ao buscar fila:', error.message);
+      return [];
+    }
   }
 
   @SubscribeMessage('BARBER_STATUS')
@@ -204,16 +209,19 @@ export class QueueGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const notifications = queue.map(async (item) => {
       const userPosition = remainingQueue.find((qItem) => qItem.id === item.id);
       if (item.position !== userPosition?.position) {
-        const subscription = await this.prisma.pushSubscription.findFirst({
+        const subscriptions = await this.prisma.pushSubscription.findMany({
           where: { userId: item.userId },
         });
 
-        if (subscription) {
-          return this.sendPushNotification(
-            subscription,
-            'Mudança na fila',
-            `Sua posição na fila agora é #${item?.position}.`,
+        if (subscriptions.length > 0) {
+          const pushPromises = subscriptions.map((sub) =>
+            this.sendPushNotification(
+              sub,
+              'Mudança na fila',
+              `Sua posição na fila agora é #${item?.position}.`,
+            ),
           );
+          return Promise.all(pushPromises);
         }
       }
     });
