@@ -184,8 +184,9 @@ export class QueueGateway implements OnGatewayConnection, OnGatewayDisconnect {
     } catch (error) {
       if (error.statusCode === 410 || error.statusCode === 404) {
         console.warn('Removendo subscription inválida:', subscription.endpoint);
+
         await this.prisma.pushSubscription.delete({
-          where: { endpoint: subscription.endpoint },
+          where: { id: subscription.id },
         });
       } else {
         console.error('Erro ao enviar push notification:', error);
