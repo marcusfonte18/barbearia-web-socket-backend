@@ -52,7 +52,7 @@ model PasswordResetToken {
 
 model PushSubscription {
   id         String  @id @default(auto()) @map("_id") @db.ObjectId
-  endpoint   String  @unique
+  endpoint   String
   expiration String?
   p256dh     String
   auth       String
