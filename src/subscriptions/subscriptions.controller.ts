@@ -39,8 +39,17 @@ export class SubscriptionsController {
 
   @Delete()
   async delete(@Body() deleteSubscription) {
+    console.log({
+      deleteSubscription,
+    });
+
     await this.prisma.pushSubscription.deleteMany({
-      where: { userId: deleteSubscription.userId },
+      where: {
+        AND: {
+          endpoint: deleteSubscription.endpoint,
+          userId: deleteSubscription.userId,
+        },
+      },
     });
 
     return 'All subscriptions for user deleted!';
