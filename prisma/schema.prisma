@@ -25,9 +25,11 @@ model Barber {
 }
 
 model Barbershop {
-  id        String   @id @default(auto()) @map("_id") @db.ObjectId
-  is_open   Boolean
-  opened_at DateTime
+  id          String    @id @default(auto()) @map("_id") @db.ObjectId
+  is_open     Boolean
+  opened_at   DateTime
+  is_on_break Boolean   @default(false)
+  break_until DateTime?
 }
 
 model User {

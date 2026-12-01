@@ -12,6 +12,12 @@ import * as webpush from 'web-push';
 
 import { PrismaService } from 'src/lib/prisma.service';
 
+type BarberStatusPayload = {
+  isOpen: boolean;
+  isOnBreak: boolean;
+  breakUntil: string | null;
+};
+
 @WebSocketGateway({
   cors: {
     origin: '*',
@@ -30,27 +36,70 @@ export class QueueGateway implements OnGatewayConnection, OnGatewayDisconnect {
     );
   }
 
-  async getBarbershopStatus() {
+  private isValidObjectId(value?: string | null) {
+    return Boolean(value && /^[a-fA-F0-9]{24}$/.test(value));
+  }
+
+  private async getBarbershop() {
     const barbershop = await this.prisma.barbershop.findFirst();
-    return barbershop?.is_open;
+    if (!barbershop) return null;
+
+    if (
+      barbershop.is_on_break &&
+      barbershop.break_until &&
+      barbershop.break_until.getTime() <= Date.now()
+    ) {
+      return this.prisma.barbershop.update({
+        where: { id: barbershop.id },
+        data: { is_on_break: false, break_until: null },
+      });
+    }
+
+    return barbershop;
+  }
+
+  private toStatusPayload(barbershop: {
+    is_open: boolean;
+    is_on_break?: boolean | null;
+    break_until?: Date | null;
+  }): BarberStatusPayload {
+    return {
+      isOpen: barbershop.is_open,
+      isOnBreak: Boolean(barbershop.is_on_break),
+      breakUntil: barbershop.break_until
+        ? barbershop.break_until.toISOString()
+        : null,
+    };
+  }
+
+  private emitBarberStatus(payload: BarberStatusPayload) {
+    this.server.emit('BARBER_STATUS', payload);
   }
 
   async handleConnection(client: Socket) {
-    const barberId = client.handshake.query.barberId as string;
+    const rawBarberId = client.handshake.query.barberId;
+    const barberId = Array.isArray(rawBarberId) ? rawBarberId[0] : rawBarberId;
 
-    const queue = await this.getQueue(barberId);
-    const isOpen = await this.getBarbershopStatus();
+    const queue = await this.getQueue(
+      this.isValidObjectId(barberId) ? barberId : undefined,
+    );
+    const barbershop = await this.getBarbershop();
 
-    client.emit('QUEUE_UPDATED', queue);
-    client.emit('BARBER_STATUS', { isOpen });
+    client.emit('QUEUE_UPDATED', queue ?? []);
+    client.emit(
+      'BARBER_STATUS',
+      barbershop
+        ? this.toStatusPayload(barbershop)
+        : { isOpen: false, isOnBreak: false, breakUntil: null },
+    );
   }
 
   handleDisconnect(client: Socket) {
     console.log('Cliente desconectado:', client.id);
   }
 
-  async getQueue(barberId: string) {
-    if (!barberId) return;
+  async getQueue(barberId?: string) {
+    if (!this.isValidObjectId(barberId)) return [];
 
     try {
       return await this.prisma.queue.findMany({
@@ -77,50 +126,142 @@ export class QueueGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   @SubscribeMessage('BARBER_STATUS')
   async handleBarberStatus() {
-    const barbershop = await this.prisma.barbershop.findFirst();
+    const barbershop = await this.getBarbershop();
 
     if (!barbershop) {
-      await this.prisma.barbershop.create({
-        data: { is_open: true, opened_at: new Date() },
+      const created = await this.prisma.barbershop.create({
+        data: {
+          is_open: true,
+          opened_at: new Date(),
+          is_on_break: false,
+          break_until: null,
+        },
       });
 
       await this.sendUpdateBarberStatus(
         'Barbearia aberta ✂️',
-        'Já estamos abertos! Venha garantir seu corte e evitar filas. Agende-se agora!',
+        'Já estamos abertos! Venha garantir seu corte e evitar filas.',
       );
-      return this.server.emit('BARBER_STATUS', { isOpen: true });
+      return this.emitBarberStatus(this.toStatusPayload(created));
+    }
+
+    if (barbershop.is_on_break) {
+      const updated = await this.prisma.barbershop.update({
+        where: { id: barbershop.id },
+        data: { is_on_break: false, break_until: null },
+      });
+
+      await this.sendUpdateBarberStatus(
+        'Voltamos do almoço ✂️',
+        'O atendimento foi retomado. A fila continua de onde parou.',
+      );
+      return this.emitBarberStatus(this.toStatusPayload(updated));
     }
 
     if (barbershop.is_open) {
-      await this.prisma.barbershop.update({
+      const updated = await this.prisma.barbershop.update({
         where: { id: barbershop.id },
-        data: { is_open: false },
+        data: {
+          is_open: false,
+          is_on_break: false,
+          break_until: null,
+        },
       });
 
       await this.sendUpdateBarberStatus(
         'Barbearia fechada 🚪',
         'A barbearia fechou no momento. Fique de olho para quando reabrirmos!',
       );
-      return this.server.emit('BARBER_STATUS', { isOpen: false });
+      return this.emitBarberStatus(this.toStatusPayload(updated));
     }
 
-    await this.prisma.barbershop.update({
+    const updated = await this.prisma.barbershop.update({
       where: { id: barbershop.id },
-      data: { is_open: true, opened_at: new Date() },
+      data: {
+        is_open: true,
+        opened_at: new Date(),
+        is_on_break: false,
+        break_until: null,
+      },
     });
 
     await this.sendUpdateBarberStatus(
       'Barbearia aberta ✂️',
-      'Já estamos abertos! Venha garantir seu corte e evitar filas. Agende-se agora!',
+      'Já estamos abertos! Venha garantir seu corte e evitar filas.',
     );
 
-    return this.server.emit('BARBER_STATUS', { isOpen: true });
+    return this.emitBarberStatus(this.toStatusPayload(updated));
+  }
+
+  @SubscribeMessage('START_LUNCH_BREAK')
+  async startLunchBreak(@MessageBody() { until }: { until: string }) {
+    const breakUntil = new Date(until);
+    if (Number.isNaN(breakUntil.getTime()) || breakUntil.getTime() <= Date.now()) {
+      return;
+    }
+
+    let barbershop = await this.getBarbershop();
+
+    if (!barbershop) {
+      barbershop = await this.prisma.barbershop.create({
+        data: {
+          is_open: true,
+          opened_at: new Date(),
+          is_on_break: true,
+          break_until: breakUntil,
+        },
+      });
+    } else {
+      barbershop = await this.prisma.barbershop.update({
+        where: { id: barbershop.id },
+        data: {
+          is_open: true,
+          is_on_break: true,
+          break_until: breakUntil,
+        },
+      });
+    }
+
+    const timeLabel = breakUntil.toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    await this.sendUpdateBarberStatus(
+      'Pausa para almoço 🍽️',
+      `O atendimento pausou e volta às ${timeLabel}. A fila continua ativa.`,
+    );
+
+    return this.emitBarberStatus(this.toStatusPayload(barbershop));
+  }
+
+  @SubscribeMessage('END_LUNCH_BREAK')
+  async endLunchBreak() {
+    const barbershop = await this.getBarbershop();
+    if (!barbershop) return;
+
+    const updated = await this.prisma.barbershop.update({
+      where: { id: barbershop.id },
+      data: { is_on_break: false, break_until: null },
+    });
+
+    await this.sendUpdateBarberStatus(
+      'Voltamos do almoço ✂️',
+      'O atendimento foi retomado. A fila continua de onde parou.',
+    );
+
+    return this.emitBarberStatus(this.toStatusPayload(updated));
   }
 
   @SubscribeMessage('ADD_TO_QUEUE')
   async addToQueue(
     @MessageBody() { userId, barberId }: { userId: string; barberId: string },
   ) {
+    if (!this.isValidObjectId(userId) || !this.isValidObjectId(barberId)) {
+      console.warn('ADD_TO_QUEUE ignorado: ids inválidos', { userId, barberId });
+      return;
+    }
+
     const positionCount = await this.prisma.queue.count({
       where: { barberId },
     });
@@ -140,6 +281,11 @@ export class QueueGateway implements OnGatewayConnection, OnGatewayDisconnect {
   async removeFromQueue(
     @MessageBody() { id, barberId }: { id: string; barberId: string },
   ) {
+    if (!this.isValidObjectId(id) || !this.isValidObjectId(barberId)) {
+      console.warn('REMOVE_TO_QUEUE ignorado: ids inválidos', { id, barberId });
+      return;
+    }
+
     await this.prisma.queue.delete({ where: { id } });
 
     const remainingQueue = await this.prisma.queue.findMany({
@@ -159,8 +305,8 @@ export class QueueGateway implements OnGatewayConnection, OnGatewayDisconnect {
   }
 
   private async broadcastQueue(barberId: string) {
-    const queue = await this.getQueue(barberId); // Busca a fila do barbeiro específico
-    this.server.emit('QUEUE_UPDATED', queue); // Envia apenas a fila do barbeiro
+    const queue = await this.getQueue(barberId);
+    this.server.emit('QUEUE_UPDATED', queue);
   }
 
   private async sendPushNotification(
@@ -194,7 +340,7 @@ export class QueueGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
   }
 
-  async sendUpdateBarberStatus(body: string, title: string) {
+  async sendUpdateBarberStatus(title: string, body: string) {
     const subscriptions = await this.prisma.pushSubscription.findMany();
 
     await Promise.all(

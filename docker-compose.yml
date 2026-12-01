@@ -1,0 +1,41 @@
+services:
+  database:
+    build:
+      context: ./mongodb_rs
+    container_name: barba_club_mongo
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: mongo
+      MONGO_INITDB_ROOT_PASSWORD: root
+      MONGO_INITDB_DATABASE: barba_club
+      # Hostname must match the Compose service name so other containers can join the replica set.
+      MONGO_REPLICA_HOST: database
+      MONGO_REPLICA_PORT: 27017
+    ports:
+      - "27017:27017"
+    volumes:
+      - barba_club_mongo_data:/data/db
+
+  websocket:
+    build: .
+    container_name: barba_club_websocket
+    restart: unless-stopped
+    depends_on:
+      - database
+    ports:
+      - "3333:3333"
+    env_file:
+      - .env
+    environment:
+      PORT: 3333
+      # DATABASE_URL comes from .env (Atlas develop shared with the Vercel front).
+      # Uncomment below only for local-only Mongo experiments:
+      # DATABASE_URL: mongodb://mongo:root@database:27017/barba_club?authSource=admin&replicaSet=rs0&directConnection=true
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    dns_opt:
+      - ndots:1
+
+volumes:
+  barba_club_mongo_data:

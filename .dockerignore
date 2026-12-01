@@ -1,0 +1,11 @@
+node_modules
+dist
+.git
+.qodo
+.env
+.env.*
+!.env.example
+coverage
+*.log
+README.md
+pnpm-lock.yaml
